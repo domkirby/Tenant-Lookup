@@ -1,132 +1,118 @@
-var lookupForm = $("#lookupForm");
-var domainNameField = $("#domainName");
-var lookupButton = $("#submitLookupButton");
-var lookupLoader = $("#submitLookupButtonSpinner");
-var notFound = $("#notFoundBox");
-var errorAlert = $("#errorAlert");
-var resultsCard = $("#resultsCard");
-var tenantIdRegex = /^https:\/\/login\.microsoftonline\.(?:us|com)\/([\dA-Fa-f]{8}-[\dA-Fa-f]{4}-[\dA-Fa-f]{4}-[\dA-Fa-f]{4}-[\dA-Fa-f]{12})\/oauth2\/authorize$/;
+(function () {
+  "use strict";
 
-//Results TExts
-var tenantIdSpan = $("#tenantId");
-var tenantRegionSpan = $("#region");
-var tenantScopeSpan = $("#scope");
-var entraReturnError = $("#entra-return-error");
-function startLoading() {
-    lookupButton.addClass("disabled");
-    lookupLoader.removeClass("d-none");
-}
+  var $ = function (id) { return document.getElementById(id); };
 
-function stopLoading() {
-    lookupButton.removeClass("disabled");
-    lookupLoader.addClass("d-none");
-}
+  var form = $("lookupForm");
+  var domainField = $("domainName");
+  var domainError = $("domainError");
+  var lookupButton = $("submitLookupButton");
+  var lookupLoader = $("submitLookupButtonSpinner");
+  var lookupLabel = $("submitLookupButtonLabel");
+  var notFound = $("notFoundBox");
+  var errorAlert = $("errorAlert");
+  var resultsCard = $("resultsCard");
+  var tenantIdSpan = $("tenantId");
+  var tenantRegionSpan = $("region");
+  var tenantScopeSpan = $("scope");
+  var entraReturnError = $("entra-return-error");
+  var copyButton = $("copyButton");
 
-function clearConditionalDivs() {
-    if(! notFound.hasClass('d-none')) {
-        notFound.addClass('d-none');
+  var tenantIdRegex = /^https:\/\/login\.microsoftonline\.(?:us|com)\/([\dA-Fa-f]{8}-[\dA-Fa-f]{4}-[\dA-Fa-f]{4}-[\dA-Fa-f]{4}-[\dA-Fa-f]{12})\/oauth2\/authorize$/;
+
+  var REGIONS = {
+    USGov: "Entra ID Government: Arlington",
+    USG: "Entra ID Government: Fairfax",
+    WW: "Entra ID Global",
+    NA: "Entra ID Global: North America",
+    EU: "Entra ID Global: Europe",
+    AS: "Entra ID Global: Asia Pacific",
+    OC: "Entra ID Global: Oceania",
+    DE: "Entra ID Germany"
+  };
+  var SCOPES = {
+    DOD: "DOD",
+    DODCON: "GCC High",
+    GCC: "GCC"
+  };
+
+  function setLoading(loading) {
+    lookupButton.setAttribute("aria-disabled", loading ? "true" : "false");
+    lookupLoader.hidden = !loading;
+    lookupLabel.textContent = loading ? "Looking up" : "Look up";
+  }
+
+  function clearResults() {
+    notFound.hidden = true;
+    errorAlert.hidden = true;
+    resultsCard.hidden = true;
+    domainError.hidden = true;
+    domainField.removeAttribute("aria-invalid");
+  }
+
+  function showResult(data) {
+    var match = typeof data.authorization_endpoint === "string" &&
+      data.authorization_endpoint.match(tenantIdRegex);
+    if (!match) {
+      errorAlert.hidden = false;
+      return;
     }
-    if(! resultsCard.hasClass('d-none')) {
-        resultsCard.addClass('d-none');
+
+    var isGov = data.tenant_region_scope === "USGov" || data.tenant_region_scope === "USG";
+    tenantIdSpan.textContent = match[1];
+    tenantRegionSpan.textContent = REGIONS[data.tenant_region_scope] || "Other (most likely Entra ID Global)";
+    tenantScopeSpan.textContent = SCOPES[data.tenant_region_sub_scope] || (isGov ? "Untagged" : "Not applicable");
+    copyButton.textContent = "Copy";
+    resultsCard.hidden = false;
+  }
+
+  async function lookupTenant() {
+    clearResults();
+    var domainName = domainField.value.trim();
+    if (domainName === "") {
+      domainError.hidden = false;
+      domainField.setAttribute("aria-invalid", "true");
+      domainField.focus();
+      return;
     }
-    if(domainNameField.hasClass('is-invalid')) {
-        domainNameField.removeClass('is-invalid');
+
+    setLoading(true);
+    try {
+      var url = "https://login.microsoftonline.com/" + encodeURIComponent(domainName) +
+        "/.well-known/openid-configuration";
+      var response = await fetch(url);
+
+      if (response.ok) {
+        showResult(await response.json());
+      } else if (response.status === 400) {
+        var message = "";
+        try { message = (await response.json()).error || ""; } catch (e) { /* non-JSON body */ }
+        entraReturnError.textContent = message;
+        notFound.hidden = false;
+      } else {
+        errorAlert.hidden = false;
+      }
+    } catch (err) {
+      console.log(err);
+      errorAlert.hidden = false;
+    } finally {
+      setLoading(false);
     }
-    if(! errorAlert.hasClass('d-none')) {
-        errorAlert.addClass('d-none');
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (lookupButton.getAttribute("aria-disabled") === "true") { return; }
+    lookupTenant();
+  });
+
+  copyButton.addEventListener("click", async function () {
+    try {
+      await navigator.clipboard.writeText(tenantIdSpan.textContent);
+      copyButton.textContent = "Copied";
+    } catch (err) {
+      copyButton.textContent = "Copy failed";
     }
-}
-
-function copyTenantId()
-{
-    var $temp = $("<input>");
-    $("body").append($temp);
-    $temp.val(tenantIdSpan.text());
-    navigator.clipboard.writeText($temp.val());
-    $temp.remove();
-}
-
-function lookupTenant() {
-    clearConditionalDivs();
-    var domainName = domainNameField.val();
-    if(domainName === "") {
-        stopLoading();
-        domainNameField.addClass('is-invalid');
-    } else {
-        var lookupUrl = "https://login.microsoftonline.com/" + domainName + "/.well-known/openid-configuration";
-        $.get(lookupUrl)
-            .done(function(data) {
-                var tenantAuthEndpoint = data.authorization_endpoint;
-                var tenantId = tenantAuthEndpoint.match(tenantIdRegex);
-                var tenantIdText = tenantId[1];
-
-                tenantIdSpan.text(tenantIdText);
-                var tenantRegion = '';
-                switch (data.tenant_region_scope) {
-                    case 'USGov':
-                        tenantRegion = "Entra ID Government: Arlington";
-                        break;
-                    case 'USG':
-                        tenantRegion = "Entra ID Government: Fairfax";
-                        break;
-                    case 'WW':
-                        tenantRegion = "Entra ID Global";
-                        break;
-                    case 'NA':
-                        tenantRegion = "Entra ID Global: North America";
-                        break;
-                    case 'EU':
-                        tenantRegion = "Entra ID Global: Europe";
-                        break;
-                    case 'AS':
-                        tenantRegion = "APAC";
-                        break;
-                    case 'OC':
-                        tenantRegion = "Entra ID Global: Oceania";
-                        break;
-                    case 'DE':
-                        tenantRegion = "Entra ID Germany";
-                        break;
-                    default:
-                        tenantRegion = "Other (most likely Entra ID Global)";
-                }
-
-                tenantRegionSpan.text(tenantRegion);
-
-                var tenantScope = '';
-                switch (data.tenant_region_sub_scope) {
-                    case 'DOD':
-                        tenantScope = "DOD";
-                        break;
-                    case 'DODCON':
-                        tenantScope = "GCC High";
-                        break;
-                    case 'GCC':
-                        tenantScope = "GCC";
-                        break;
-                    default:
-                        if (tenantRegion == "USGOV") {
-                            tenantScope = "Untagged";
-                        }
-                        else {
-                            tenantScope = "Not applicable";
-                        }
-                }
-
-                tenantScopeSpan.text(tenantScope);
-                resultsCard.removeClass('d-none');
-
-            })
-            .fail(function(xhr,status,error) {
-                console.log(xhr);
-                if(xhr.status == 400) {
-                    notFound.removeClass('d-none');
-                    entraReturnError.text(xhr.responseJSON.error);
-                } else {
-                    errorAlert.removeClass('d-none');
-                }
-                
-            });
-        stopLoading();
-    }
-}
+    setTimeout(function () { copyButton.textContent = "Copy"; }, 2000);
+  });
+})();
